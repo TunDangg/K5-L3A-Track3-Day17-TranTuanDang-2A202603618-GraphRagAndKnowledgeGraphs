@@ -46,7 +46,74 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
     # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    out: list[dict] = []
+    path: list[tuple[int, str]] = []  # stack các heading hiện tại: (level, text)
+    buf: list[str] = []
+    in_fence = False
+
+    def flush() -> None:
+        body = "\n".join(buf).strip()
+        buf.clear()
+        if not body:
+            return
+
+        breadcrumb = " > ".join([page["title"], *(h for _, h in path)])
+
+        if len(body) <= max_chars:
+            out.append(_chunk(page, len(out), breadcrumb, f"{breadcrumb}\n\n{body}"))
+            return
+
+        # Gom từng khối code fence thành 1 đoạn nguyên vẹn, chỉ tách ở dòng trống ngoài fence
+        paras: list[str] = []
+        cur: list[str] = []
+        fence_open = False
+        for ln in body.splitlines():
+            if _FENCE.match(ln.lstrip()):
+                fence_open = not fence_open
+                cur.append(ln)
+            elif not fence_open and not ln.strip():
+                if cur:
+                    paras.append("\n".join(cur))
+                    cur = []
+            else:
+                cur.append(ln)
+        if cur:
+            paras.append("\n".join(cur))
+
+        piece = ""
+        for para in paras:
+            if piece and len(piece) + 2 + len(para) > max_chars:
+                out.append(_chunk(page, len(out), breadcrumb, f"{breadcrumb}\n\n{piece}"))
+                piece = para
+            else:
+                piece = f"{piece}\n\n{para}" if piece else para
+        if piece:
+            out.append(_chunk(page, len(out), breadcrumb, f"{breadcrumb}\n\n{piece}"))
+
+    for line in page["markdown"].splitlines():
+        if _FENCE.match(line.lstrip()):
+            in_fence = not in_fence
+            buf.append(line)
+            continue
+
+        if not in_fence:
+            m = _HEADING.match(line)
+            if m:
+                flush()
+                level = len(m.group(1))
+                title = m.group(2).strip()
+                if level == 1:
+                    path.clear()  # H1 là page title, không lặp lại trong breadcrumb
+                else:
+                    while path and path[-1][0] >= level:
+                        path.pop()
+                    path.append((level, title))
+                continue
+
+        buf.append(line)
+
+    flush()
+    return out
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:

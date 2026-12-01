@@ -171,7 +171,10 @@ def _bedrock(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str
 def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
     from openai import OpenAI
 
-    client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None)
+    # Fail fast and let chat()'s visible backoff loop retry, instead of the SDK's silent retries
+    # with a 10-minute default timeout (overloaded endpoints such as Gemini's 503s stall for minutes).
+    client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None, max_retries=0,
+                    timeout=float(os.getenv("LLM_TIMEOUT", "120")))
     resp = client.chat.completions.create(
         # Newer OpenAI models take max_completion_tokens and reject a custom temperature.
         model=model, max_completion_tokens=max_tokens,
@@ -247,15 +250,16 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
         return row["text"]
 
     fn = _PROVIDERS[provider]
-    t0 = time.time()
-    for attempt in range(4):
+    attempts = int(os.getenv("LLM_RETRIES", "8"))
+    for attempt in range(attempts):
+        t0 = time.time()                  # latency of the successful attempt only, not backoff waits
         try:
             text, tin, tout = fn(model, system, prompt, max_tokens)
             break
-        except Exception as exc:  # retry transient errors with backoff
-            if attempt == 3 or provider == "stub":
+        except Exception as exc:  # retry transient errors (429 rate limits, 503 overload) with backoff
+            if attempt == attempts - 1 or provider == "stub":
                 raise
-            wait = 2 ** attempt * 3
+            wait = min(2 ** attempt * 3, 60)
             print(f"  [llm] {type(exc).__name__}: {str(exc)[:120]} -> retry in {wait}s")
             time.sleep(wait)
     sec = time.time() - t0
